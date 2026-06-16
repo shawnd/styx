@@ -16,6 +16,14 @@ const EVENT_CLIPBOARD_DATA: u8 = 0x40;
 const EVENT_CLIPBOARD_IMAGE: u8 = 0x41;
 const EVENT_CLIPBOARD_HTML: u8 = 0x42;
 
+/// Edge codes carried in the `CaptureBegin` payload so the receiver can
+/// derive its return edge dynamically from the sender's crossover edge
+/// (the geometric mirror) instead of a static local config.
+pub const EDGE_LEFT: u8 = 0;
+pub const EDGE_RIGHT: u8 = 1;
+pub const EDGE_TOP: u8 = 2;
+pub const EDGE_BOTTOM: u8 = 3;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     MouseMotion { dx: f64, dy: f64 },
@@ -25,8 +33,10 @@ pub enum Event {
     KeyRelease { code: u32 },
     /// Cursor crossed the edge. Carries the pixel distance from the bottom
     /// of the source monitor and the source monitor's total height so the
-    /// receiving side can map proportionally.
-    CaptureBegin { from_bottom: f64, source_height: f64 },
+    /// receiving side can map proportionally. `edge` is the sender's
+    /// crossover edge (one of the `EDGE_*` codes); the receiver mirrors it
+    /// to pick its return edge.
+    CaptureBegin { from_bottom: f64, source_height: f64, edge: u8 },
     CaptureEnd,
     /// Cursor hit the return edge. Same fields as CaptureBegin.
     ReturnToSender { from_bottom: f64, source_height: f64 },
@@ -71,7 +81,8 @@ impl Event {
             Event::MouseButton { .. } => 5,
             Event::MouseScroll { .. } => 9,
             Event::KeyPress { .. } | Event::KeyRelease { .. } => 4,
-            Event::CaptureBegin { .. } | Event::ReturnToSender { .. } => 16,
+            Event::CaptureBegin { .. } => 17,
+            Event::ReturnToSender { .. } => 16,
             Event::ClipboardData { text } => 4 + text.len(),
             Event::ClipboardImage { format, data } => 2 + format.len() + 4 + data.len(),
             Event::ClipboardHtml { html, plain } => 4 + html.len() + 4 + plain.len(),
@@ -96,8 +107,12 @@ impl Event {
             Event::KeyPress { code } | Event::KeyRelease { code } => {
                 buf[0..4].copy_from_slice(&code.to_be_bytes());
             }
-            Event::CaptureBegin { from_bottom, source_height }
-            | Event::ReturnToSender { from_bottom, source_height } => {
+            Event::CaptureBegin { from_bottom, source_height, edge } => {
+                buf[0..8].copy_from_slice(&from_bottom.to_be_bytes());
+                buf[8..16].copy_from_slice(&source_height.to_be_bytes());
+                buf[16] = *edge;
+            }
+            Event::ReturnToSender { from_bottom, source_height } => {
                 buf[0..8].copy_from_slice(&from_bottom.to_be_bytes());
                 buf[8..16].copy_from_slice(&source_height.to_be_bytes());
             }
@@ -174,7 +189,9 @@ impl Event {
                 }
                 let from_bottom = f64::from_be_bytes(buf[0..8].try_into().unwrap());
                 let source_height = f64::from_be_bytes(buf[8..16].try_into().unwrap());
-                Ok(Event::CaptureBegin { from_bottom, source_height })
+                // Tolerate legacy 16-byte senders that predate the edge byte.
+                let edge = if buf.len() >= 17 { buf[16] } else { EDGE_LEFT };
+                Ok(Event::CaptureBegin { from_bottom, source_height, edge })
             }
             EVENT_CAPTURE_END => Ok(Event::CaptureEnd),
             EVENT_RETURN_TO_SENDER => {
@@ -429,7 +446,7 @@ mod tests {
             Event::MouseScroll { axis: 1, value: 15.5 },
             Event::KeyPress { code: 42 },
             Event::KeyRelease { code: 42 },
-            Event::CaptureBegin { from_bottom: 200.0, source_height: 1920.0 },
+            Event::CaptureBegin { from_bottom: 200.0, source_height: 1920.0, edge: EDGE_RIGHT },
             Event::CaptureEnd,
             Event::ReturnToSender { from_bottom: 400.0, source_height: 956.0 },
             Event::Heartbeat,

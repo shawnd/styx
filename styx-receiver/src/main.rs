@@ -57,24 +57,8 @@ struct ReceiverConfig {
     #[serde(default)]
     allowed_senders: Vec<String>,
     listen_port: u16,
-    #[serde(default = "default_return_edge")]
-    return_edge: String,
     #[serde(default)]
     swap_alt_cmd: bool,
-}
-
-fn default_return_edge() -> String {
-    "right".to_string()
-}
-
-fn parse_edge(s: &str) -> Result<Edge, String> {
-    match s.to_lowercase().as_str() {
-        "left" => Ok(Edge::Left),
-        "right" => Ok(Edge::Right),
-        "top" => Ok(Edge::Top),
-        "bottom" => Ok(Edge::Bottom),
-        _ => Err(format!("invalid edge: '{}' (expected left/right/top/bottom)", s)),
-    }
 }
 
 fn expand_path(path: &str) -> std::path::PathBuf {
@@ -184,7 +168,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let cli = Cli::parse();
     let config = load_config(&cli.config)?;
-    let return_edge = parse_edge(&config.receiver.return_edge)?;
 
     // Assemble the final bind list: listen_hosts takes precedence but
     // listen_host is kept for backward compat with 0.4.x configs. At
@@ -295,7 +278,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     drop(accept_tx);
 
     let mut transport = ReceiverTransport::new();
-    let mut injector = Injector::new(return_edge, config.receiver.swap_alt_cmd)?;
+    let mut injector = Injector::new(config.receiver.swap_alt_cmd)?;
     if config.receiver.swap_alt_cmd {
         log::info!("modifier remap: Alt->Cmd, Super->Option (swap_alt_cmd=true)");
     }
@@ -314,7 +297,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (clip_tx, mut clip_rx) = tokio::sync::mpsc::channel::<Event>(1);
     tokio::spawn(proactive_clipboard_poll(clip_tx));
 
-    log::info!("styx-receiver running (return_edge={:?})", return_edge);
+    log::info!("styx-receiver running (return edge follows sender's crossover edge)");
 
     // Periodically recreate the CGEventSource and recompute display bounds.
     // This fixes stale event injection after macOS sleep/wake cycles and
@@ -431,8 +414,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             injector.release_all_keys();
                             break;
                         }
-                        Ok(Ok(Event::CaptureBegin { from_bottom, source_height })) => {
-                            log::info!("capture begin (from_bottom={from_bottom:.0}, source_height={source_height:.0})");
+                        Ok(Ok(Event::CaptureBegin { from_bottom, source_height, edge })) => {
+                            log::info!("capture begin (from_bottom={from_bottom:.0}, source_height={source_height:.0}, edge={edge})");
+                            injector.set_return_edge(Edge::from_wire(edge).opposite());
                             injector.place_cursor_from_bottom(from_bottom);
                             break;
                         }
@@ -487,8 +471,9 @@ async fn handle_event(
         Event::KeyRelease { code } => {
             injector.inject_key(code, false);
         }
-        Event::CaptureBegin { from_bottom, source_height } => {
-            log::info!("capture begin (from_bottom={from_bottom:.0}, source_height={source_height:.0})");
+        Event::CaptureBegin { from_bottom, source_height, edge } => {
+            log::info!("capture begin (from_bottom={from_bottom:.0}, source_height={source_height:.0}, edge={edge})");
+            injector.set_return_edge(Edge::from_wire(edge).opposite());
             injector.place_cursor_from_bottom(from_bottom);
         }
         Event::CaptureEnd => {

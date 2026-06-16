@@ -70,6 +70,17 @@ impl Edge {
             Edge::Bottom => Anchor::Bottom | Anchor::Left | Anchor::Right,
         }
     }
+
+    /// Wire code for this edge, sent in `CaptureBegin` so the receiver can
+    /// mirror it into its return edge.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            Edge::Left => styx_proto::wire::EDGE_LEFT,
+            Edge::Right => styx_proto::wire::EDGE_RIGHT,
+            Edge::Top => styx_proto::wire::EDGE_TOP,
+            Edge::Bottom => styx_proto::wire::EDGE_BOTTOM,
+        }
+    }
 }
 
 #[derive(Debug)]

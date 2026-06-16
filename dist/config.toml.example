@@ -50,10 +50,10 @@ listen_host = "0.0.0.0"
 # allowed_senders = ["192.168.1.12"]
 listen_port = 4242
 
-# The edge of the Mac's display that faces the Linux machine. When the
-# cursor hits this edge, control returns to the sender.
-# Options: left, right, top, bottom (default: right)
-return_edge = "right"
+# The return edge (the edge of the Mac's display where control hands back
+# to the Linux machine) is no longer configured here. The sender sends its
+# crossover edge with each handoff and the receiver uses the geometric
+# mirror automatically (sender right -> receiver left, and so on).
 
 # Swap Alt and Super/Meta so physical key positions match macOS layout:
 # PC Ctrl|Super|Alt maps to Mac Control|Option|Command by position.

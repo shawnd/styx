@@ -32,6 +32,31 @@ pub enum Edge {
     Bottom,
 }
 
+impl Edge {
+    /// Decode the sender's crossover edge from a `CaptureBegin` wire code.
+    /// Unknown codes fall back to `Left`.
+    pub fn from_wire(code: u8) -> Edge {
+        match code {
+            styx_proto::wire::EDGE_RIGHT => Edge::Right,
+            styx_proto::wire::EDGE_TOP => Edge::Top,
+            styx_proto::wire::EDGE_BOTTOM => Edge::Bottom,
+            _ => Edge::Left,
+        }
+    }
+
+    /// The geometric mirror of this edge. The receiver's return edge is the
+    /// opposite of the sender's crossover edge: crossing out the sender's
+    /// right means re-entering from the receiver's left, and vice versa.
+    pub fn opposite(self) -> Edge {
+        match self {
+            Edge::Left => Edge::Right,
+            Edge::Right => Edge::Left,
+            Edge::Top => Edge::Bottom,
+            Edge::Bottom => Edge::Top,
+        }
+    }
+}
+
 pub struct Injector {
     source: CGEventSource,
     held_keys: HashSet<u32>,
@@ -105,10 +130,14 @@ const BTN_RIGHT: u32 = 0x111;
 const BTN_MIDDLE: u32 = 0x112;
 
 impl Injector {
-    pub fn new(return_edge: Edge, swap_alt_cmd: bool) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn new(swap_alt_cmd: bool) -> Result<Self, Box<dyn std::error::Error>> {
         let source = CGEventSource::new(CGEventSourceStateID::CombinedSessionState)
             .map_err(|_| "failed to create CGEventSource")?;
 
+        // Placeholder until the first CaptureBegin tells us the sender's
+        // crossover edge; the return edge is then set to its mirror. Only
+        // affects the pre-capture cursor parking position.
+        let return_edge = Edge::Right;
         let bounds = compute_display_bounds();
         let edge_displays = compute_edge_displays(return_edge);
         let edge_span = span_of_displays(&edge_displays, return_edge);
@@ -176,6 +205,22 @@ impl Injector {
             self.display_bounds.min_y, self.display_bounds.max_y,
             self.edge_displays.len(),
             self.edge_span.min, self.edge_span.max
+        );
+    }
+
+    /// Set the return edge from the sender's mirrored crossover edge and
+    /// recompute the edge displays/span. No-op if unchanged so repeated
+    /// CaptureBegins don't re-query the display list every crossover.
+    pub fn set_return_edge(&mut self, edge: Edge) {
+        if edge == self.return_edge {
+            return;
+        }
+        self.return_edge = edge;
+        self.edge_displays = compute_edge_displays(edge);
+        self.edge_span = span_of_displays(&self.edge_displays, edge);
+        log::info!(
+            "return edge set to {:?}, edge displays: {}, edge span: [{}, {}]",
+            edge, self.edge_displays.len(), self.edge_span.min, self.edge_span.max
         );
     }
 
