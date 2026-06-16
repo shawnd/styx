@@ -57,6 +57,11 @@ struct ReceiverConfig {
     #[serde(default)]
     allowed_senders: Vec<String>,
     listen_port: u16,
+    /// Initial entry/return edge used before the first crossover. On every
+    /// `CaptureBegin` the receiver overrides this with the geometric opposite
+    /// of the sender's exit edge (carried on the wire), so the two sides can
+    /// no longer drift out of sync. Left configurable only to set the idle
+    /// cursor-park position before any sender has connected.
     #[serde(default = "default_return_edge")]
     return_edge: String,
     #[serde(default)]
@@ -431,8 +436,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             injector.release_all_keys();
                             break;
                         }
-                        Ok(Ok(Event::CaptureBegin { from_bottom, source_height })) => {
-                            log::info!("capture begin (from_bottom={from_bottom:.0}, source_height={source_height:.0})");
+                        Ok(Ok(Event::CaptureBegin { from_bottom, source_height, source_edge })) => {
+                            log::info!("capture begin (from_bottom={from_bottom:.0}, source_height={source_height:.0}, source_edge={source_edge})");
+                            if let Some(src) = Edge::from_wire(source_edge) {
+                                injector.set_active_edge(src.opposite());
+                            }
                             injector.place_cursor_from_bottom(from_bottom);
                             break;
                         }
@@ -487,8 +495,11 @@ async fn handle_event(
         Event::KeyRelease { code } => {
             injector.inject_key(code, false);
         }
-        Event::CaptureBegin { from_bottom, source_height } => {
-            log::info!("capture begin (from_bottom={from_bottom:.0}, source_height={source_height:.0})");
+        Event::CaptureBegin { from_bottom, source_height, source_edge } => {
+            log::info!("capture begin (from_bottom={from_bottom:.0}, source_height={source_height:.0}, source_edge={source_edge})");
+            if let Some(src) = Edge::from_wire(source_edge) {
+                injector.set_active_edge(src.opposite());
+            }
             injector.place_cursor_from_bottom(from_bottom);
         }
         Event::CaptureEnd => {

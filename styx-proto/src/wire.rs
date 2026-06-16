@@ -16,6 +16,20 @@ const EVENT_CLIPBOARD_DATA: u8 = 0x40;
 const EVENT_CLIPBOARD_IMAGE: u8 = 0x41;
 const EVENT_CLIPBOARD_HTML: u8 = 0x42;
 
+/// Edge identifiers carried by `CaptureBegin::source_edge`. The sender
+/// stamps its configured exit edge so the receiver can derive the entry
+/// edge (its geometric opposite) rather than relying on a separately
+/// configured value that has to be kept in sync by hand.
+pub const EDGE_LEFT: u8 = 0;
+pub const EDGE_RIGHT: u8 = 1;
+pub const EDGE_TOP: u8 = 2;
+pub const EDGE_BOTTOM: u8 = 3;
+/// Sentinel returned when decoding a pre-edge `CaptureBegin` (16-byte
+/// payload from an older sender). The receiver treats it as "no edge
+/// supplied" and keeps its configured edge, so old and new builds
+/// interoperate in both directions during a staggered upgrade.
+pub const EDGE_UNSPECIFIED: u8 = 0xFF;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     MouseMotion { dx: f64, dy: f64 },
@@ -25,8 +39,10 @@ pub enum Event {
     KeyRelease { code: u32 },
     /// Cursor crossed the edge. Carries the pixel distance from the bottom
     /// of the source monitor and the source monitor's total height so the
-    /// receiving side can map proportionally.
-    CaptureBegin { from_bottom: f64, source_height: f64 },
+    /// receiving side can map proportionally. `source_edge` is the sender's
+    /// exit edge (one of the `EDGE_*` constants); the receiver derives its
+    /// entry edge as the geometric opposite.
+    CaptureBegin { from_bottom: f64, source_height: f64, source_edge: u8 },
     CaptureEnd,
     /// Cursor hit the return edge. Same fields as CaptureBegin.
     ReturnToSender { from_bottom: f64, source_height: f64 },
@@ -71,7 +87,8 @@ impl Event {
             Event::MouseButton { .. } => 5,
             Event::MouseScroll { .. } => 9,
             Event::KeyPress { .. } | Event::KeyRelease { .. } => 4,
-            Event::CaptureBegin { .. } | Event::ReturnToSender { .. } => 16,
+            Event::CaptureBegin { .. } => 17,
+            Event::ReturnToSender { .. } => 16,
             Event::ClipboardData { text } => 4 + text.len(),
             Event::ClipboardImage { format, data } => 2 + format.len() + 4 + data.len(),
             Event::ClipboardHtml { html, plain } => 4 + html.len() + 4 + plain.len(),
@@ -96,8 +113,12 @@ impl Event {
             Event::KeyPress { code } | Event::KeyRelease { code } => {
                 buf[0..4].copy_from_slice(&code.to_be_bytes());
             }
-            Event::CaptureBegin { from_bottom, source_height }
-            | Event::ReturnToSender { from_bottom, source_height } => {
+            Event::CaptureBegin { from_bottom, source_height, source_edge } => {
+                buf[0..8].copy_from_slice(&from_bottom.to_be_bytes());
+                buf[8..16].copy_from_slice(&source_height.to_be_bytes());
+                buf[16] = *source_edge;
+            }
+            Event::ReturnToSender { from_bottom, source_height } => {
                 buf[0..8].copy_from_slice(&from_bottom.to_be_bytes());
                 buf[8..16].copy_from_slice(&source_height.to_be_bytes());
             }
@@ -174,7 +195,10 @@ impl Event {
                 }
                 let from_bottom = f64::from_be_bytes(buf[0..8].try_into().unwrap());
                 let source_height = f64::from_be_bytes(buf[8..16].try_into().unwrap());
-                Ok(Event::CaptureBegin { from_bottom, source_height })
+                // Pre-edge senders ship a 16-byte payload with no edge byte;
+                // fall back to the sentinel so the receiver keeps its config.
+                let source_edge = buf.get(16).copied().unwrap_or(EDGE_UNSPECIFIED);
+                Ok(Event::CaptureBegin { from_bottom, source_height, source_edge })
             }
             EVENT_CAPTURE_END => Ok(Event::CaptureEnd),
             EVENT_RETURN_TO_SENDER => {
@@ -279,8 +303,9 @@ pub const MAX_FRAME_PAYLOAD: u32 = 32 * 1024 * 1024;
 /// Length-prefix width on the wire (u32 big-endian).
 const LEN_PREFIX: usize = 4;
 
-/// Largest fixed-size event payload (MouseMotion, CaptureBegin, ReturnToSender).
-const MAX_FIXED_PAYLOAD: usize = 16;
+/// Largest fixed-size event payload. CaptureBegin is the widest at 17 bytes
+/// (two f64 + a 1-byte edge); MouseMotion and ReturnToSender are 16.
+const MAX_FIXED_PAYLOAD: usize = 17;
 
 /// Write a length-prefixed event to the stream. The frame format is:
 /// [u32 BE length][u8 event_type][payload bytes]
@@ -429,7 +454,7 @@ mod tests {
             Event::MouseScroll { axis: 1, value: 15.5 },
             Event::KeyPress { code: 42 },
             Event::KeyRelease { code: 42 },
-            Event::CaptureBegin { from_bottom: 200.0, source_height: 1920.0 },
+            Event::CaptureBegin { from_bottom: 200.0, source_height: 1920.0, source_edge: EDGE_RIGHT },
             Event::CaptureEnd,
             Event::ReturnToSender { from_bottom: 400.0, source_height: 956.0 },
             Event::Heartbeat,
@@ -480,6 +505,27 @@ mod tests {
         let buf: &[u8] = &[];
         let result = read_event(&mut &*buf).await;
         assert!(matches!(result, Err(DecodeError::ConnectionClosed)));
+    }
+
+    #[tokio::test]
+    async fn legacy_capture_begin_decodes_with_unspecified_edge() {
+        // A pre-edge sender frames CaptureBegin with a 16-byte payload:
+        // u32 BE length = 1 (type) + 16, type byte, then two f64.
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&(17u32).to_be_bytes());
+        frame.push(EVENT_CAPTURE_BEGIN);
+        frame.extend_from_slice(&200.0f64.to_be_bytes());
+        frame.extend_from_slice(&1920.0f64.to_be_bytes());
+
+        let decoded = read_event(&mut frame.as_slice()).await.unwrap();
+        assert_eq!(
+            decoded,
+            Event::CaptureBegin {
+                from_bottom: 200.0,
+                source_height: 1920.0,
+                source_edge: EDGE_UNSPECIFIED,
+            }
+        );
     }
 
     #[tokio::test]

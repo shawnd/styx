@@ -62,6 +62,16 @@ pub enum Edge {
 }
 
 impl Edge {
+    /// Wire encoding sent to the receiver so it can derive its entry edge.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            Edge::Left => styx_proto::EDGE_LEFT,
+            Edge::Right => styx_proto::EDGE_RIGHT,
+            Edge::Top => styx_proto::EDGE_TOP,
+            Edge::Bottom => styx_proto::EDGE_BOTTOM,
+        }
+    }
+
     fn anchor(&self) -> Anchor {
         match self {
             Edge::Left => Anchor::Left | Anchor::Top | Anchor::Bottom,

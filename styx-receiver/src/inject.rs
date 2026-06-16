@@ -32,6 +32,30 @@ pub enum Edge {
     Bottom,
 }
 
+impl Edge {
+    /// Decode an edge sent by the sender (one of the `EDGE_*` wire constants).
+    pub fn from_wire(b: u8) -> Option<Edge> {
+        match b {
+            styx_proto::EDGE_LEFT => Some(Edge::Left),
+            styx_proto::EDGE_RIGHT => Some(Edge::Right),
+            styx_proto::EDGE_TOP => Some(Edge::Top),
+            styx_proto::EDGE_BOTTOM => Some(Edge::Bottom),
+            _ => None,
+        }
+    }
+
+    /// The geometrically opposite edge. The cursor leaves the sender through
+    /// one edge and enters the receiver through the opposite one.
+    pub fn opposite(self) -> Edge {
+        match self {
+            Edge::Left => Edge::Right,
+            Edge::Right => Edge::Left,
+            Edge::Top => Edge::Bottom,
+            Edge::Bottom => Edge::Top,
+        }
+    }
+}
+
 pub struct Injector {
     source: CGEventSource,
     held_keys: HashSet<u32>,
@@ -373,6 +397,23 @@ impl Injector {
         if self.button_state.middle.pressed {
             self.inject_mouse_button(BTN_MIDDLE, 0);
         }
+    }
+
+    /// Set the active entry/return edge, derived from the sender's exit edge
+    /// on each crossover. Recomputes the edge displays and span for the new
+    /// edge. No-op when the edge is unchanged so a steady stream of
+    /// crossovers does not repeatedly query display geometry.
+    pub fn set_active_edge(&mut self, edge: Edge) {
+        if self.return_edge == edge {
+            return;
+        }
+        self.return_edge = edge;
+        self.edge_displays = compute_edge_displays(edge);
+        self.edge_span = span_of_displays(&self.edge_displays, edge);
+        log::info!(
+            "active edge set to {:?} (edge displays: {}, span: [{}, {}])",
+            edge, self.edge_displays.len(), self.edge_span.min, self.edge_span.max
+        );
     }
 
     /// Place the cursor at the entry edge, at the given pixel distance from

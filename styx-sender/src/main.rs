@@ -280,7 +280,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             for code in evdev_capture.held_modifiers() {
                                 let _ = transport.send(&Event::KeyPress { code }).await;
                             }
-                            let _ = transport.send(&Event::CaptureBegin { from_bottom, source_height }).await;
+                            let _ = transport.send(&Event::CaptureBegin { from_bottom, source_height, source_edge: edge.to_wire() }).await;
                             log::info!("capture active");
 
                             // Preference order image > html > plain.
